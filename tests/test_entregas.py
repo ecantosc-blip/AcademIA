@@ -213,7 +213,13 @@ class SGAVacio:
         return []
 
 
-def test_sync_completa_registra_el_resumen_y_no_falla_si_moodle_no_responde(bd_vacia):
+def test_sync_completa_registra_el_resumen_y_no_falla_si_moodle_no_responde(bd_vacia, monkeypatch):
+    # La tarea de MoodleCompleto vence el 2026-11-01: sin fijar el reloj, la ventana de 30
+    # dias (VENTANA_DIAS en core/entregas.py) la deja fuera en cuanto pasa esa fecha en la
+    # realidad, y la prueba empieza a fallar sola por el solo paso del tiempo.
+    import datetime as _dt
+    from core import tiempo
+    monkeypatch.setattr(tiempo, "_reloj", lambda: _dt.datetime(2026, 11, 2, 12, 0, 0, tzinfo=_dt.timezone.utc))
     from core.sync_all import sync
     sync(estudiante_id=77, moodle_client=MoodleCompleto(lambda a: resp("submitted") if a == 5 else resp("reopened")),
          sga_client=SGAVacio(), sga_alumno_id="")
