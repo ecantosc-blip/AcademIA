@@ -95,12 +95,16 @@ def test_hacer_pregunta_prepara_botones_y_valida(app_web):
 def test_agregar_y_quitar_actividad_por_chat(app_web):
     c = get_connection()
     try:
-        assert "Listo" in plan_chat.ejecutar("agregar_actividad", c, EST, {"nombre": "Almuerzo", "dias": ["Lunes", "martes"], "inicio": "13:00", "fin": "14:00"})
+        r_almuerzo = plan_chat.ejecutar("agregar_actividad", c, EST, {"nombre": "Almuerzo", "dias": ["Lunes", "martes"], "inicio": "13:00", "fin": "14:00"})
+        assert "Listo" in r_almuerzo and "Telegram" not in r_almuerzo    # rutina normal: sin aviso de más
         assert "Listo" in plan_chat.ejecutar("agregar_actividad", c, EST, {"nombre": "Gimnasio", "dias": ["lunes"], "inicio": "17:00", "fin": "18:00"})
         assert plan_chat.ejecutar("agregar_actividad", c, EST, {"nombre": "x", "dias": [], "inicio": "1", "fin": "2"}).startswith("No se guardó")
-        assert len(AP_listar(c)) == 3
+        r_estudio = plan_chat.ejecutar("agregar_actividad", c, EST, {"nombre": "Estudiar cálculo", "dias": ["miercoles"], "inicio": "15:00", "fin": "16:00"})
+        assert "Listo" in r_estudio and "NO te llega aviso por Telegram" in r_estudio   # suena a estudio: se avisa la limitacion
+        assert len(AP_listar(c)) == 4
         assert "Listo" in plan_chat.ejecutar("quitar_actividad", c, EST, {"nombre": "almuerzo", "dia": "lunes"})
-        assert sorted((a["dia"], a["nombre"]) for a in AP_listar(c)) == [("lunes", "Gimnasio"), ("martes", "Almuerzo")]
+        assert sorted((a["dia"], a["nombre"]) for a in AP_listar(c)) == [
+            ("lunes", "Gimnasio"), ("martes", "Almuerzo"), ("miercoles", "Estudiar cálculo")]
         plan_chat.ejecutar("quitar_actividad", c, EST, {"nombre": "ALMUERZO"})
         assert plan_chat.ejecutar("quitar_actividad", c, EST, {"nombre": "inexistente"}).startswith("No encontré")
     finally:

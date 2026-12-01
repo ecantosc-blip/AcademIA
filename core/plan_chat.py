@@ -164,6 +164,14 @@ def _sin_tildes(t):
     return unicodedata.normalize("NFD", str(t or "")).encode("ascii", "ignore").decode().lower().strip()
 
 
+# Si el nombre de la actividad suena a estudio, se avisa que esto NO activa los recordatorios de
+# Telegram (esos solo leen los bloques de Estudio/Refuerzo/tareas que arma el planificador, no la
+# rutina personal). Sin este aviso, un bloque asi se ve identico a uno real en el Horario y la
+# persona cree que le va a sonar un aviso que nunca llega.
+_PALABRAS_ESTUDIO = ("estudi", "tarea", "examen", "evalua", "repas", "practic", "parcial",
+                      "proyecto", "deber", "leccion", "exposicion", "taller")
+
+
 def agregar_actividad(conn, est, nombre=None, dias=None, inicio=None, fin=None) -> str:
     try:
         if not isinstance(dias, list) or not dias:
@@ -171,7 +179,12 @@ def agregar_actividad(conn, est, nombre=None, dias=None, inicio=None, fin=None) 
         AP.agregar(conn, est, "actividad", [{"dia": d, "inicio": inicio, "fin": fin, "nombre": nombre} for d in dias])
     except ValueError as e:
         return f"No se guardó nada: {e} Pídele al estudiante que lo aclare."
-    return f"Listo: «{nombre}» agregada ({inicio}-{fin}) en {len(dias)} día(s)."
+    aviso = ""
+    if any(p in _sin_tildes(nombre) for p in _PALABRAS_ESTUDIO):
+        aviso = (" Ojo: al quedar como tu rutina personal (no como un bloque de tu plan de estudio), "
+                 "NO te llega aviso por Telegram para este horario; los avisos solo son para los "
+                 "bloques de Estudio, Refuerzo o tareas que arma tu plan.")
+    return f"Listo: «{nombre}» agregada ({inicio}-{fin}) en {len(dias)} día(s).{aviso}"
 
 
 def quitar_actividad(conn, est, nombre=None, dia=None) -> str:
