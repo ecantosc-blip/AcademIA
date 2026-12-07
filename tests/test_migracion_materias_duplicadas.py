@@ -1,0 +1,92 @@
+"""
+Migracion 9: fusiona materias duplicadas que el SGA reporto con dos nombres para el mismo
+curso - el intento actual ("Base de Datos") y el intento viejo con un sufijo como
+"Base de Datos (2da vez)" (ver core/sync_all.py). Cada nombre con sufijo quedaba en su
+propia fila de `materia` (su propio materia_id), asi que la deduplicacion de la migracion 8
+(que trabaja por materia_id) no los detectaba: eran materias "distintas" para la base, no
+filas repetidas de la misma materia.
+"""
+from db.setup import get_connection, _migracion_9_materias_duplicadas_por_reintento
+
+
+def _materia(c, nombre):
+    c.execute("insert into materia (nombre, semestre, creditos) values (?, 3, 4)", (nombre,))
+    return c.execute("select id from materia where nombre = ?", (nombre,)).fetchone()["id"]
+
+
+def test_base_nueva_queda_en_version_9(bd_vacia):
+    c = get_connection()
+    assert 9 in {r["version"] for r in c.execute("select version from schema_version")}
+    c.close()
+
+
+def test_fusiona_la_duplicada_y_conserva_la_nota_mas_reciente(bd_vacia):
+    c = get_connection()
+    c.execute("insert into estudiante (id, nombre) values (77, 'Prueba')")
+    mid_actual = _materia(c, "Base de Datos")
+    mid_vieja = _materia(c, "Base de Datos (2da vez)")
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2024-01-30', 'aprobada', 74.0)", (mid_vieja,))
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2025-07-10', 'aprobada', 85.0)", (mid_actual,))
+    c.commit()
+
+    _migracion_9_materias_duplicadas_por_reintento(c)
+    c.commit()
+
+    # La materia duplicada ya no existe; todo quedo bajo la canonica "Base de Datos".
+    assert c.execute("select id from materia where id = ?", (mid_vieja,)).fetchone() is None
+    filas = c.execute("select nota_final from matricula where materia_id = ?", (mid_actual,)).fetchall()
+    notas = {f["nota_final"] for f in filas}
+    # Ambos periodos son distintos (no chocan), asi que las dos filas se mueven a la canonica:
+    # lo importante es que ya no quedan repartidas en dos materias distintas.
+    assert notas == {74.0, 85.0}
+    c.close()
+
+
+def test_si_los_periodos_chocan_conserva_solo_la_mas_reciente(bd_vacia):
+    c = get_connection()
+    c.execute("insert into estudiante (id, nombre) values (77, 'Prueba')")
+    mid_actual = _materia(c, "Programacion Avanzada")
+    mid_vieja = _materia(c, "Programacion Avanzada (segunda vez)")
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2024-01-30', 'aprobada', 60.0)", (mid_vieja,))
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2024-01-30', 'aprobada', 88.0)", (mid_actual,))
+    c.commit()
+
+    _migracion_9_materias_duplicadas_por_reintento(c)
+    c.commit()
+
+    filas = c.execute("select nota_final from matricula where materia_id = ?", (mid_actual,)).fetchall()
+    assert len(filas) == 1
+    assert filas[0]["nota_final"] == 88.0
+    c.close()
+
+
+def test_no_toca_materias_sin_sufijo_de_reintento(bd_vacia):
+    c = get_connection()
+    c.execute("insert into estudiante (id, nombre) values (77, 'Prueba')")
+    mid = _materia(c, "Calculo")
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2025-01-01', 'aprobada', 90.0)", (mid,))
+    c.commit()
+
+    _migracion_9_materias_duplicadas_por_reintento(c)
+    c.commit()
+
+    assert c.execute("select count(*) from materia where id = ?", (mid,)).fetchone()[0] == 1
+    c.close()
+
+
+def test_sin_version_canonica_solo_limpia_el_nombre(bd_vacia):
+    c = get_connection()
+    mid_vieja = _materia(c, "Quimica General (2da vez)")
+    c.commit()
+
+    _migracion_9_materias_duplicadas_por_reintento(c)
+    c.commit()
+
+    fila = c.execute("select nombre from materia where id = ?", (mid_vieja,)).fetchone()
+    assert fila["nombre"] == "Quimica General"
+    c.close()

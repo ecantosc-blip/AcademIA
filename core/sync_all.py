@@ -5,6 +5,7 @@ referencia del primer paso de validacion, pero para uso real conviene
 correr este script).
 """
 import os
+import re
 import sys
 import unicodedata
 
@@ -38,6 +39,29 @@ def _enmascarar(texto: str) -> str:
     if ", " in texto:
         texto = "[NOMBRE] , " + texto.split(", ", 1)[1]
     return re.sub(r"\d{8,}", "[#]", texto)
+
+
+_PATRON_SUFIJO_REINTENTO = re.compile(
+    r"\s*\(\s*(?:\d+\s*(?:ra|da|ta|va)|primera?|segunda?|tercera?|cuarta?|re[- ]?)\s*vez\s*\)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _quitar_sufijo_reintento(nombre: str) -> str:
+    """
+    El SGA puede reportar el mismo curso bajo dos nombres distintos cuando se
+    repitio: el intento actual ("Base de Datos") y el intento viejo con un
+    sufijo como "Base de Datos (2da vez)"/"(segunda vez)". Sin quitar ese
+    sufijo, _buscar_materia_id los trata como DOS materias distintas (cada
+    una con su propio materia_id), y el fix de "intentos" de mas arriba no
+    las puede fusionar porque nunca comparten materia_id. Se limpia aqui,
+    antes de buscar/crear la materia, para que ambos nombres resuelvan a la
+    misma fila.
+    """
+    if not nombre:
+        return nombre
+    limpio = _PATRON_SUFIJO_REINTENTO.sub("", nombre).strip()
+    return limpio or nombre
 
 
 def _buscar_materia_id(cursor, nombre_buscado: str, estudiante_id: int = None):
@@ -474,17 +498,18 @@ def sync(estudiante_id: int = 1, db_path: str = None,
                 for r in historial:
                     if not r["materia"]:
                         continue
+                    nombre_materia = _quitar_sufijo_reintento(r["materia"])
                     nivel_num = nivel_a_numero(r.get("nivel"))
                     creditos = int(r["creditos"]) if r.get("creditos") is not None else None
 
                     # La materia puede no existir aun (si es de un semestre
                     # anterior que Moodle ya no tiene activo) - se crea si
                     # hace falta. El semestre sale del nivel de la malla.
-                    materia_id = _buscar_materia_id(cursor, r["materia"], estudiante_id)
+                    materia_id = _buscar_materia_id(cursor, nombre_materia, estudiante_id)
                     if not materia_id:
                         cursor.execute(
                             "INSERT INTO materia (nombre, semestre, creditos) VALUES (?, ?, ?)",
-                            (r["materia"], nivel_num, creditos)
+                            (nombre_materia, nivel_num, creditos)
                         )
                         materia_id = cursor.lastrowid
                     else:

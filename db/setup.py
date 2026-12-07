@@ -1,6 +1,8 @@
 """Base de datos SQLite: conexion, esquema (schema.sql) y migraciones idempotentes."""
+import re
 import sqlite3
 import os
+import unicodedata
 from datetime import datetime
 
 
@@ -172,6 +174,100 @@ def _migracion_8_matricula_sin_duplicados(conn):
         print(f"  Migracion 8: se borraron {borradas} fila(s) duplicada(s) de matricula.")
 
 
+_PATRON_SUFIJO_REINTENTO = re.compile(
+    r"\s*\(\s*(?:\d+\s*(?:ra|da|ta|va)|primera?|segunda?|tercera?|cuarta?|re[- ]?)\s*vez\s*\)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _normalizar_nombre(texto: str) -> str:
+    if not texto:
+        return ""
+    return unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode("ascii").lower().strip()
+
+
+def _fusionar_materia_duplicada(conn, canonica_id: int, dup_id: int):
+    """
+    Mueve a `canonica_id` todo lo que cuelga de la materia duplicada `dup_id`
+    (matricula, tarea, materia_docente, prerrequisito) y la borra.
+
+    `matricula` tiene UNIQUE(estudiante_id, materia_id, periodo): si el mismo
+    estudiante ya tiene una fila en la canonica para el mismo periodo, se
+    conserva la de id mas alto (la sincronizacion mas reciente, mismo criterio
+    que la migracion 8) y se descarta la otra, en vez de dejar que falle el
+    UPDATE por choque de la restriccion UNIQUE.
+    """
+    for fila in conn.execute(
+        "SELECT id, estudiante_id, periodo FROM matricula WHERE materia_id = ?", (dup_id,)
+    ).fetchall():
+        existente = conn.execute(
+            "SELECT id FROM matricula WHERE materia_id = ? AND estudiante_id = ? AND periodo IS ?",
+            (canonica_id, fila["estudiante_id"], fila["periodo"]),
+        ).fetchone()
+        if not existente:
+            conn.execute("UPDATE matricula SET materia_id = ? WHERE id = ?", (canonica_id, fila["id"]))
+        elif fila["id"] > existente["id"]:
+            conn.execute("DELETE FROM matricula WHERE id = ?", (existente["id"],))
+            conn.execute("UPDATE matricula SET materia_id = ? WHERE id = ?", (canonica_id, fila["id"]))
+        else:
+            conn.execute("DELETE FROM matricula WHERE id = ?", (fila["id"],))
+
+    conn.execute("UPDATE OR IGNORE tarea SET materia_id = ? WHERE materia_id = ?", (canonica_id, dup_id))
+    conn.execute("DELETE FROM tarea WHERE materia_id = ?", (dup_id,))
+    conn.execute("UPDATE OR IGNORE materia_docente SET materia_id = ? WHERE materia_id = ?", (canonica_id, dup_id))
+    conn.execute("DELETE FROM materia_docente WHERE materia_id = ?", (dup_id,))
+    conn.execute("UPDATE OR IGNORE prerrequisito SET materia_id = ? WHERE materia_id = ?", (canonica_id, dup_id))
+    conn.execute("DELETE FROM prerrequisito WHERE materia_id = ?", (dup_id,))
+    conn.execute(
+        "UPDATE OR IGNORE prerrequisito SET materia_requisito_id = ? WHERE materia_requisito_id = ?",
+        (canonica_id, dup_id),
+    )
+    conn.execute("DELETE FROM prerrequisito WHERE materia_requisito_id = ?", (dup_id,))
+
+    conn.execute("DELETE FROM materia WHERE id = ?", (dup_id,))
+
+
+def _migracion_9_materias_duplicadas_por_reintento(conn):
+    """
+    Fusiona materias que el SGA reporto con dos nombres para el mismo curso: el
+    intento actual ("Base de Datos") y el intento viejo con un sufijo como
+    "Base de Datos (2da vez)" (ver core/sync_all.py: desde este fix, ese sufijo
+    se quita ANTES de buscar/crear la materia, asi que esto no deberia volver
+    a pasar - esta migracion limpia lo que ya quedo mal de sincronizaciones
+    anteriores). Cada nombre con sufijo termina en su propia fila de `materia`
+    (con su propio materia_id), por lo que la deduplicacion de matricula de la
+    migracion 8 no las detecta: son materias distintas, no filas repetidas de
+    la misma materia.
+    """
+    materias = conn.execute("SELECT id, nombre FROM materia").fetchall()
+    nombres_por_id = {m["id"]: m["nombre"] for m in materias}
+    fusionadas = 0
+    for m in materias:
+        if m["id"] not in nombres_por_id:
+            continue  # ya se fusiono como duplicada de otra, en esta misma pasada
+        nombre = nombres_por_id[m["id"]]
+        if not _PATRON_SUFIJO_REINTENTO.search(nombre or ""):
+            continue
+        base = _PATRON_SUFIJO_REINTENTO.sub("", nombre).strip()
+        base_norm = _normalizar_nombre(base)
+        canonica_id = next(
+            (otro_id for otro_id, otro_nombre in nombres_por_id.items()
+             if otro_id != m["id"] and _normalizar_nombre(otro_nombre) == base_norm),
+            None,
+        )
+        if canonica_id is None:
+            # Nunca se sincronizo el intento con el nombre "limpio": no hay con que
+            # fusionar todavia, pero se le quita el sufijo para que calce a futuro.
+            conn.execute("UPDATE materia SET nombre = ? WHERE id = ?", (base, m["id"]))
+            nombres_por_id[m["id"]] = base
+            continue
+        _fusionar_materia_duplicada(conn, canonica_id, m["id"])
+        del nombres_por_id[m["id"]]
+        fusionadas += 1
+    if fusionadas:
+        print(f"  Migracion 9: se fusionaron {fusionadas} materia(s) duplicada(s) por sufijo de reintento.")
+
+
 MIGRACIONES = [
     (1, "Esquema normalizado 3FN (sin finanzas ni carne)", _migracion_1_esquema_3fn),
     (2, "Espacio de estudio: tabla practica", _migracion_2_practica),
@@ -181,6 +277,8 @@ MIGRACIONES = [
     (6, "Plan conversacional y recordatorios: franja_libre, actividad, telegram_vinculo, recordatorio_enviado", _migracion_6_plan_conversacional),
     (7, "Bloques de estudio fijados por la persona: bloque_fijo", _migracion_7_bloques_fijos),
     (8, "Matricula sin duplicados: una fila por materia aprobada/reprobada", _migracion_8_matricula_sin_duplicados),
+    (9, "Materias duplicadas por sufijo de reintento (ej. '(2da vez)') fusionadas",
+     _migracion_9_materias_duplicadas_por_reintento),
 ]
 
 

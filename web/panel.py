@@ -175,18 +175,24 @@ def construir_panel(sesion: dict) -> dict:
         # Ponderado por creditos (igual que el promedio oficial del ERP): una materia de 6 creditos
         # pesa mas que una de 2. Antes era un promedio simple (AVG sin mas) y por eso no coincidia
         # con el "Promedio general" que muestra el SGA para el mismo estudiante.
+        # m.semestre IS NOT NULL: el SGA tambien entrega materias fuera de la malla regular de 120
+        # creditos (idiomas, modulos de computacion/informatica) sin un nivel de malla reconocible;
+        # esas quedan con semestre NULL (ver core/nombres.nivel_a_numero) y el "Promedio general"
+        # oficial del SGA no las cuenta, asi que aqui tampoco - sin este filtro, esas notas (suelen
+        # ser altas) inflaban el promedio por encima del oficial.
         prom = conn.execute("""
             SELECT ROUND(SUM(mat.nota_final * m.creditos) * 1.0 / SUM(m.creditos), 1) AS p
             FROM matricula mat JOIN materia m ON m.id = mat.materia_id
-            WHERE mat.estudiante_id = ? AND mat.estado = 'aprobada'
+            WHERE mat.estudiante_id = ? AND mat.estado = 'aprobada' AND m.semestre IS NOT NULL
               AND mat.nota_final IS NOT NULL AND m.creditos IS NOT NULL AND m.creditos > 0
         """, (est,)).fetchone()["p"]
         if prom is None:
             # Todavia no hay creditos sincronizados (p. ej. antes de la primera sincronizacion con
             # el SGA): se usa el promedio simple como respaldo, en vez de no mostrar nada.
             prom = conn.execute("""
-                SELECT ROUND(AVG(nota_final), 1) AS p FROM matricula
-                WHERE estudiante_id = ? AND estado = 'aprobada' AND nota_final IS NOT NULL
+                SELECT ROUND(AVG(mat.nota_final), 1) AS p FROM matricula mat JOIN materia m ON m.id = mat.materia_id
+                WHERE mat.estudiante_id = ? AND mat.estado = 'aprobada' AND m.semestre IS NOT NULL
+                  AND mat.nota_final IS NOT NULL
             """, (est,)).fetchone()["p"]
         inicio = {"vencen_7d": vencen, "sin_verificar_7d": sin_verificar_7d,
                   "vencidas_sin_entregar": len(grupos["vencidas_sin_entregar"]), "promedio_general": prom,

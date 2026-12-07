@@ -171,7 +171,7 @@ def test_promedio_general_se_pondera_por_creditos(bd_vacia):
     c = get_connection()
     c.executescript("""
         INSERT INTO estudiante(id,nombre) VALUES (77,'Ana');
-        INSERT INTO materia(id,nombre,moodle_course_id,creditos) VALUES (1,'A',1,6),(2,'B',2,2);
+        INSERT INTO materia(id,nombre,moodle_course_id,creditos,semestre) VALUES (1,'A',1,6,1),(2,'B',2,2,1);
         INSERT INTO matricula(estudiante_id,materia_id,estado,nota_final) VALUES
           (77,1,'aprobada',80),(77,2,'aprobada',65);
     """)
@@ -186,7 +186,7 @@ def test_promedio_general_usa_el_simple_si_aun_no_hay_creditos_sincronizados(bd_
     c = get_connection()
     c.executescript("""
         INSERT INTO estudiante(id,nombre) VALUES (77,'Ana');
-        INSERT INTO materia(id,nombre,moodle_course_id) VALUES (1,'A',1),(2,'B',2);
+        INSERT INTO materia(id,nombre,moodle_course_id,semestre) VALUES (1,'A',1,1),(2,'B',2,1);
         INSERT INTO matricula(estudiante_id,materia_id,estado,nota_final) VALUES
           (77,1,'aprobada',80),(77,2,'aprobada',65);
     """)
@@ -194,6 +194,26 @@ def test_promedio_general_usa_el_simple_si_aun_no_hay_creditos_sincronizados(bd_
     from panel import construir_panel
     i = construir_panel({"estudiante_id": 77, "nombre": "X"})["inicio"]
     assert i["promedio_general"] == 72.5
+
+
+def test_promedio_general_no_cuenta_materias_fuera_de_la_malla(bd_vacia):
+    """El SGA tambien entrega materias sin un nivel de malla reconocible (idiomas, modulos de
+    computacion/informatica): quedan con semestre NULL (core/nombres.nivel_a_numero) y el
+    "Promedio general" oficial del SGA no las cuenta. Antes esta consulta no filtraba por
+    semestre y esas notas (suelen ser altas) inflaban el promedio por encima del oficial."""
+    c = get_connection()
+    c.executescript("""
+        INSERT INTO estudiante(id,nombre) VALUES (77,'Ana');
+        INSERT INTO materia(id,nombre,moodle_course_id,creditos,semestre) VALUES (1,'A',1,6,1);
+        INSERT INTO materia(id,nombre,moodle_course_id,creditos,semestre) VALUES (2,'Ingles III',2,2,NULL);
+        INSERT INTO matricula(estudiante_id,materia_id,estado,nota_final) VALUES
+          (77,1,'aprobada',80),(77,2,'aprobada',100);
+    """)
+    c.commit(); c.close()
+    from panel import construir_panel
+    i = construir_panel({"estudiante_id": 77, "nombre": "X"})["inicio"]
+    # Si "Ingles III" (semestre NULL) se contara, el ponderado subiria a (80*6+100*2)/8 = 85.0.
+    assert i["promedio_general"] == 80.0
 
 
 def test_el_espacio_de_estudio_protege_tambien_lo_sin_verificar(datos):
