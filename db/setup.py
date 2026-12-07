@@ -141,6 +141,37 @@ def _migracion_7_bloques_fijos(conn):
     pass
 
 
+def _migracion_8_matricula_sin_duplicados(conn):
+    """
+    Limpia materias duplicadas en `matricula` causadas por un bug de sincronizacion (ver
+    core/sync_all.py): como el ERP actual no entrega un "periodo" estable, una materia que
+    nunca se repitio podia terminar con dos filas (una con la nota vieja, otra con la nota
+    nueva) si el SGA recalculaba la nota entre sincronizaciones. Eso inflaba "Tu promedio
+    por semestre", que promediaba la misma materia dos veces.
+
+    Para cada estudiante+materia con mas de una fila en estado 'aprobada' o 'reprobada', se
+    deja solo la mas reciente (el id mas alto = la ultima sincronizacion) y se borran las
+    demas. No toca materias 'en_curso' ni 'pendiente', y no afecta a quien de verdad repitio
+    una materia con sincronizaciones limpias (esas ya comparten una sola fila por el fix).
+    """
+    filas = conn.execute("""
+        SELECT estudiante_id, materia_id, GROUP_CONCAT(id) AS ids, COUNT(*) AS n
+        FROM matricula
+        WHERE estado IN ('aprobada', 'reprobada')
+        GROUP BY estudiante_id, materia_id
+        HAVING COUNT(*) > 1
+    """).fetchall()
+    borradas = 0
+    for f in filas:
+        ids = sorted(int(x) for x in f["ids"].split(","))
+        conservar = ids[-1]
+        for viejo_id in ids[:-1]:
+            conn.execute("DELETE FROM matricula WHERE id = ?", (viejo_id,))
+            borradas += 1
+    if borradas:
+        print(f"  Migracion 8: se borraron {borradas} fila(s) duplicada(s) de matricula.")
+
+
 MIGRACIONES = [
     (1, "Esquema normalizado 3FN (sin finanzas ni carne)", _migracion_1_esquema_3fn),
     (2, "Espacio de estudio: tabla practica", _migracion_2_practica),
@@ -149,6 +180,7 @@ MIGRACIONES = [
     (5, "Plan de estudio y alertas: preferencia, dificultad_materia, plan_excluido, alerta", _migracion_5_plan_y_alertas),
     (6, "Plan conversacional y recordatorios: franja_libre, actividad, telegram_vinculo, recordatorio_enviado", _migracion_6_plan_conversacional),
     (7, "Bloques de estudio fijados por la persona: bloque_fijo", _migracion_7_bloques_fijos),
+    (8, "Matricula sin duplicados: una fila por materia aprobada/reprobada", _migracion_8_matricula_sin_duplicados),
 ]
 
 

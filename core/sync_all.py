@@ -523,6 +523,19 @@ def sync(estudiante_id: int = 1, db_path: str = None,
                             WHERE estudiante_id = ? AND materia_id = ? AND periodo IS NULL AND estado = 'pendiente'
                         """, (estudiante_id, materia_id))
                         row = cursor.fetchone()
+                    if not row and (r.get("intentos") or 1) <= 1:
+                        # El SGA reporta una sola matricula real para esta materia (no la repitio).
+                        # El ERP actual ya no entrega un "periodo" estable: sga/client.py usa la fecha
+                        # del registro como respaldo, y esa fecha cambia si el SGA recalcula la nota
+                        # entre una sincronizacion y otra. Sin este respaldo, cada cambio de fecha
+                        # creaba una fila nueva con la nota vieja en vez de actualizar la unica
+                        # matricula real, y "Tu promedio por semestre" terminaba contando la materia
+                        # dos veces. Aqui se reutiliza la fila existente sin importar el periodo exacto.
+                        cursor.execute("""
+                            SELECT id FROM matricula
+                            WHERE estudiante_id = ? AND materia_id = ? AND estado IN ('aprobada', 'reprobada')
+                        """, (estudiante_id, materia_id))
+                        row = cursor.fetchone()
 
                     if row:
                         cursor.execute("""
