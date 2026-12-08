@@ -493,9 +493,32 @@ def sync(estudiante_id: int = 1, db_path: str = None,
                     niveles = sorted({r["nivel"] for r in historial if r.get("nivel")})
                     print(f"[SGA-registro] Niveles que trae el historial: {niveles[:15]}")
 
+                # El mismo historial puede traer el mismo curso bajo dos nombres ("Base de
+                # Datos" y "Base de Datos (2da vez)"): _quitar_sufijo_reintento hace que
+                # ambos apunten a la misma materia, pero si se procesan los dos registros tal
+                # cual, cada uno aporta su propia fila de matricula (y sus propios creditos) y
+                # el "Promedio general" cuenta el curso dos veces. Si el SGA dice que en
+                # realidad hubo una sola matricula real (intentos<=1 en ambos), son el mismo
+                # dato repetido con una nota desactualizada: se deja solo el de periodo/fecha
+                # mas reciente. Si de verdad hay mas de un intento, se procesan los dos.
+                agrupados_por_nombre = {}
+                for r in historial:
+                    if not r["materia"]:
+                        continue
+                    clave = _normalizar(_quitar_sufijo_reintento(r["materia"]))
+                    agrupados_por_nombre.setdefault(clave, []).append(r)
+
+                historial_sin_duplicados_de_nombre = []
+                for clave, registros in agrupados_por_nombre.items():
+                    if len(registros) > 1 and all((reg.get("intentos") or 1) <= 1 for reg in registros):
+                        registros = sorted(registros, key=lambda reg: (reg.get("periodo") or "", reg.get("fecha") or ""))
+                        historial_sin_duplicados_de_nombre.append(registros[-1])
+                    else:
+                        historial_sin_duplicados_de_nombre.extend(registros)
+
                 actualizados = 0
                 omitidos = 0
-                for r in historial:
+                for r in historial_sin_duplicados_de_nombre:
                     if not r["materia"]:
                         continue
                     nombre_materia = _quitar_sufijo_reintento(r["materia"])

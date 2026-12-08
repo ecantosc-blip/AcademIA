@@ -20,11 +20,19 @@ def test_base_nueva_queda_en_version_9(bd_vacia):
     c.close()
 
 
-def test_fusiona_la_duplicada_y_conserva_la_nota_mas_reciente(bd_vacia):
+def test_fusiona_la_duplicada_y_colapsa_a_una_sola_nota(bd_vacia):
+    """El caso real que motivo esta migracion (confirmado con la malla oficial del SGA): la
+    materia con sufijo no era un segundo intento genuino, sino el mismo curso con una nota
+    vieja/desactualizada bajo otro nombre - exactamente el bug de la migracion 8, solo que
+    ademas cambiaba el nombre. Por eso, tras fusionar por nombre, se vuelve a colapsar con
+    la migracion 8 y debe quedar UNA sola fila (la de la sincronizacion mas reciente), no
+    las dos notas sumadas - sumarlas fue lo que en produccion bajo el promedio general de
+    82.2 a 77.7 en vez de acercarlo a los 80.03 oficiales."""
     c = get_connection()
     c.execute("insert into estudiante (id, nombre) values (77, 'Prueba')")
     mid_actual = _materia(c, "Base de Datos")
     mid_vieja = _materia(c, "Base de Datos (2da vez)")
+    # La fila vieja se sincronizo primero (id mas bajo); la correcta, despues (id mas alto).
     c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
               "values (77, ?, '2024-01-30', 'aprobada', 74.0)", (mid_vieja,))
     c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
@@ -37,10 +45,8 @@ def test_fusiona_la_duplicada_y_conserva_la_nota_mas_reciente(bd_vacia):
     # La materia duplicada ya no existe; todo quedo bajo la canonica "Base de Datos".
     assert c.execute("select id from materia where id = ?", (mid_vieja,)).fetchone() is None
     filas = c.execute("select nota_final from matricula where materia_id = ?", (mid_actual,)).fetchall()
-    notas = {f["nota_final"] for f in filas}
-    # Ambos periodos son distintos (no chocan), asi que las dos filas se mueven a la canonica:
-    # lo importante es que ya no quedan repartidas en dos materias distintas.
-    assert notas == {74.0, 85.0}
+    assert len(filas) == 1, "debia colapsar a una sola fila, no contar el curso dos veces"
+    assert filas[0]["nota_final"] == 85.0
     c.close()
 
 

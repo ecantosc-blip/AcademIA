@@ -238,6 +238,15 @@ def _migracion_9_materias_duplicadas_por_reintento(conn):
     (con su propio materia_id), por lo que la deduplicacion de matricula de la
     migracion 8 no las detecta: son materias distintas, no filas repetidas de
     la misma materia.
+
+    El caso real confirmado con la malla oficial del SGA es que el nombre con
+    sufijo no era un segundo intento valido, sino una nota vieja/desactualizada
+    del mismo curso (el mismo bug de periodo inestable de la migracion 8, pero
+    con el nombre tambien inestable). Por eso, despues de fusionar, se vuelve a
+    correr la migracion 8 para colapsar a una sola fila por materia - si se
+    dejaban las dos notas, el curso se contaba dos veces en el "Promedio
+    general" (con el doble de creditos), lo que en produccion lo bajo de 82.2 a
+    77.7 en vez de acercarlo a los 80.03 oficiales.
     """
     materias = conn.execute("SELECT id, nombre FROM materia").fetchall()
     nombres_por_id = {m["id"]: m["nombre"] for m in materias}
@@ -266,6 +275,14 @@ def _migracion_9_materias_duplicadas_por_reintento(conn):
         fusionadas += 1
     if fusionadas:
         print(f"  Migracion 9: se fusionaron {fusionadas} materia(s) duplicada(s) por sufijo de reintento.")
+        # Al fusionar, las dos filas de matricula (una por cada nombre) quedan bajo la
+        # misma materia_id. Si tenian periodos distintos, _fusionar_materia_duplicada las
+        # conserva a ambas - pero el caso real que motivo este fix es precisamente el mismo
+        # de la migracion 8 (una sola matricula real, con un registro viejo/desactualizado
+        # bajo el otro nombre), solo que aqui ademas cambiaba el nombre. Se reutiliza la
+        # migracion 8 para colapsar a una sola fila (la mas reciente) todo lo que haya
+        # quedado duplicado por esta fusion.
+        _migracion_8_matricula_sin_duplicados(conn)
 
 
 MIGRACIONES = [
