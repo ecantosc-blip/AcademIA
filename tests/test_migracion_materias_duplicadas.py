@@ -6,7 +6,11 @@ propia fila de `materia` (su propio materia_id), asi que la deduplicacion de la 
 (que trabaja por materia_id) no los detectaba: eran materias "distintas" para la base, no
 filas repetidas de la misma materia.
 """
-from db.setup import get_connection, _migracion_9_materias_duplicadas_por_reintento
+from db.setup import (
+    get_connection,
+    _migracion_9_materias_duplicadas_por_reintento,
+    _migracion_10_recolapsar_tras_fusion_por_reintento,
+)
 
 
 def _materia(c, nombre):
@@ -82,6 +86,34 @@ def test_no_toca_materias_sin_sufijo_de_reintento(bd_vacia):
     c.commit()
 
     assert c.execute("select count(*) from materia where id = ?", (mid,)).fetchone()[0] == 1
+    c.close()
+
+
+def test_base_nueva_queda_en_version_10(bd_vacia):
+    c = get_connection()
+    assert 10 in {r["version"] for r in c.execute("select version from schema_version")}
+    c.close()
+
+
+def test_migracion_10_corrige_lo_que_la_version_vieja_de_la_9_dejo_mal(bd_vacia):
+    """Simula una base donde la migracion 9 ya corrio (version vieja, sin el recolapso):
+    la materia ya esta fusionada en una sola, pero con las dos notas sumadas. La migracion
+    10 debe limpiar eso sin que haga falta otra fusion de materias."""
+    c = get_connection()
+    c.execute("insert into estudiante (id, nombre) values (77, 'Prueba')")
+    mid = _materia(c, "Base de Datos")
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2024-01-30', 'aprobada', 74.0)", (mid,))
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2025-07-10', 'aprobada', 85.0)", (mid,))
+    c.commit()
+
+    _migracion_10_recolapsar_tras_fusion_por_reintento(c)
+    c.commit()
+
+    filas = c.execute("select nota_final from matricula where materia_id = ?", (mid,)).fetchall()
+    assert len(filas) == 1
+    assert filas[0]["nota_final"] == 85.0
     c.close()
 
 

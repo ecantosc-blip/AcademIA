@@ -285,6 +285,22 @@ def _migracion_9_materias_duplicadas_por_reintento(conn):
         _migracion_8_matricula_sin_duplicados(conn)
 
 
+def _migracion_10_recolapsar_tras_fusion_por_reintento(conn):
+    """
+    La migracion 9 ya corrio en produccion ANTES de este fix (fusionaba las materias
+    duplicadas por sufijo, pero dejaba las dos filas de matricula en vez de colapsarlas a
+    una sola - ver el comentario actualizado en _migracion_9). Como las migraciones son
+    idempotentes por version (no se repiten una vez marcadas en schema_version), corregir
+    esa funcion no alcanza para arreglar los datos que ya quedaron mal: hace falta una
+    migracion nueva que vuelva a aplicar el colapso.
+
+    A esta altura, las materias ya estan fusionadas (mismo materia_id), asi que alcanza con
+    volver a correr la migracion 8: agrupa por estudiante_id+materia_id y, donde haya mas de
+    una fila 'aprobada'/'reprobada', deja solo la mas reciente.
+    """
+    _migracion_8_matricula_sin_duplicados(conn)
+
+
 MIGRACIONES = [
     (1, "Esquema normalizado 3FN (sin finanzas ni carne)", _migracion_1_esquema_3fn),
     (2, "Espacio de estudio: tabla practica", _migracion_2_practica),
@@ -296,6 +312,8 @@ MIGRACIONES = [
     (8, "Matricula sin duplicados: una fila por materia aprobada/reprobada", _migracion_8_matricula_sin_duplicados),
     (9, "Materias duplicadas por sufijo de reintento (ej. '(2da vez)') fusionadas",
      _migracion_9_materias_duplicadas_por_reintento),
+    (10, "Recolapsar matricula tras la fusion de la migracion 9 (quedaba con 2 notas sumadas)",
+     _migracion_10_recolapsar_tras_fusion_por_reintento),
 ]
 
 
