@@ -68,3 +68,49 @@ def test_duplicado_por_nombre_con_una_sola_matricula_real_se_colapsa(bd_vacia):
     assert len(filas) == 1, "debia colapsar a una sola fila, no contar el curso dos veces"
     assert filas[0]["nota_final"] == 85.0, "debe quedar la nota del periodo mas reciente (2025-01-13)"
     c.close()
+
+
+def _caso_real_con_codigo_solo_en_uno(orden_invertido: bool):
+    """Caso real de produccion: el registro "canonico" trae codigo (ISO04BD), pero el
+    registro viejo bajo el nombre con sufijo NO trae codigo (el SGA no lo entrega para ese
+    registro en particular). Si solo se buscara por codigo cuando este presente, sin un
+    cache del mismo sync, el orden en que llegan los dos registros podia hacer que de
+    todos modos terminaran en materias separadas."""
+    canonico = {"materia": "Base de Datos", "codigo": "ISO04BD", "nota": 85.0, "asistencia": 88.0,
+                "aprobada": True, "pendiente": False, "creditos": 4, "periodo": "2024-07-28",
+                "fecha": "2024-07-28", "nivel": "4TO NIVEL", "intentos": 1}
+    viejo_sin_codigo = {"materia": "Base de Datos (2da vez)", "codigo": None, "nota": 74.0,
+                         "asistencia": 85.0, "aprobada": True, "pendiente": False, "creditos": 4,
+                         "periodo": "2025-07-25", "fecha": "2025-07-25", "nivel": "4TO NIVEL",
+                         "intentos": 1}
+    return [viejo_sin_codigo, canonico] if orden_invertido else [canonico, viejo_sin_codigo]
+
+
+def test_colapsa_aunque_solo_uno_de_los_dos_traiga_codigo(bd_vacia):
+    from core.sync_all import sync
+    sga = SGAHistorialCambiante([_caso_real_con_codigo_solo_en_uno(orden_invertido=False)])
+    sync(estudiante_id=77, moodle_client=MoodleVacio(), sga_client=sga, sga_alumno_id="1")
+
+    c = get_connection()
+    materias = c.execute("select id from materia where nombre like 'Base de Datos%'").fetchall()
+    assert len(materias) == 1, "debian quedar bajo la misma materia aunque solo una traiga codigo"
+    filas = c.execute("select nota_final from matricula where materia_id = ?", (materias[0]["id"],)).fetchall()
+    assert len(filas) == 1
+    assert filas[0]["nota_final"] == 74.0, "debe quedar la nota del periodo mas reciente (2025-07-25)"
+    c.close()
+
+
+def test_colapsa_aunque_el_registro_sin_codigo_llegue_primero(bd_vacia):
+    """Mismo caso, pero el registro SIN codigo llega primero en la lista del historial -
+    el orden no deberia cambiar el resultado."""
+    from core.sync_all import sync
+    sga = SGAHistorialCambiante([_caso_real_con_codigo_solo_en_uno(orden_invertido=True)])
+    sync(estudiante_id=77, moodle_client=MoodleVacio(), sga_client=sga, sga_alumno_id="1")
+
+    c = get_connection()
+    materias = c.execute("select id from materia where nombre like 'Base de Datos%'").fetchall()
+    assert len(materias) == 1, "el orden de llegada no deberia crear una materia aparte"
+    filas = c.execute("select nota_final from matricula where materia_id = ?", (materias[0]["id"],)).fetchall()
+    assert len(filas) == 1
+    assert filas[0]["nota_final"] == 74.0
+    c.close()

@@ -528,53 +528,51 @@ def sync(estudiante_id: int = 1, db_path: str = None,
                     niveles = sorted({r["nivel"] for r in historial if r.get("nivel")})
                     print(f"[SGA-registro] Niveles que trae el historial: {niveles[:15]}")
 
-                # El mismo historial puede traer el mismo curso bajo dos nombres ("Base de
-                # Datos" y "Base de Datos (2da vez)"): _quitar_sufijo_reintento hace que
-                # ambos apunten a la misma materia, pero si se procesan los dos registros tal
-                # cual, cada uno aporta su propia fila de matricula (y sus propios creditos) y
-                # el "Promedio general" cuenta el curso dos veces. Si el SGA dice que en
-                # realidad hubo una sola matricula real (intentos<=1 en ambos), son el mismo
-                # dato repetido con una nota desactualizada: se deja solo el de periodo/fecha
-                # mas reciente. Si de verdad hay mas de un intento, se procesan los dos.
-                # Se agrupa por codigo del SGA cuando se tiene (identifica la materia sin
-                # ambiguedad); si no hay codigo, se usa el nombre normalizado como respaldo.
-                agrupados_por_nombre = {}
+                # Primera pasada: resuelve (o crea) la materia de CADA registro. Se hace
+                # antes de agrupar para deduplicar por materia_id real, no por nombre o
+                # codigo crudo: dos registros pueden traer nombres distintos ("Base de
+                # Datos" / "Base de Datos (2da vez)") y uno de los dos puede no traer
+                # codigo - si de todos modos resuelven a la MISMA materia (por codigo o,
+                # a falta de codigo, por el nombre ya sin el sufijo de reintento), son el
+                # mismo curso y hay que tratarlos juntos en la segunda pasada.
+                # _buscar_materia_id y _buscar_materia_por_codigo solo ven materias ya
+                # matriculadas por ESTE estudiante (aislamiento entre cuentas) - y la
+                # matricula de cada registro recien se crea en la tercera pasada. Sin este
+                # cache, dos registros del MISMO sync que resuelven a la misma materia (ej.
+                # "Base de Datos" y "Base de Datos (2da vez)") no se verian entre si durante
+                # esta primera pasada y cada uno crearia su propia fila nueva.
+                cache_por_codigo = {}
+                cache_por_nombre = {}
+
+                resueltos = []  # [(registro, materia_id), ...]
                 for r in historial:
-                    if not r["materia"]:
-                        continue
-                    clave = r.get("codigo") or _normalizar(_quitar_sufijo_reintento(r["materia"]))
-                    agrupados_por_nombre.setdefault(clave, []).append(r)
-
-                historial_sin_duplicados_de_nombre = []
-                for clave, registros in agrupados_por_nombre.items():
-                    if len(registros) > 1 and all((reg.get("intentos") or 1) <= 1 for reg in registros):
-                        registros = sorted(registros, key=lambda reg: (reg.get("periodo") or "", reg.get("fecha") or ""))
-                        historial_sin_duplicados_de_nombre.append(registros[-1])
-                    else:
-                        historial_sin_duplicados_de_nombre.extend(registros)
-
-                actualizados = 0
-                omitidos = 0
-                for r in historial_sin_duplicados_de_nombre:
                     if not r["materia"]:
                         continue
                     nombre_materia = _quitar_sufijo_reintento(r["materia"])
                     nivel_num = nivel_a_numero(r.get("nivel"))
                     creditos = int(r["creditos"]) if r.get("creditos") is not None else None
+                    codigo = r.get("codigo")
+                    nombre_norm = _normalizar(nombre_materia)
 
                     # La materia puede no existir aun (si es de un semestre
                     # anterior que Moodle ya no tiene activo) - se crea si
                     # hace falta. El semestre sale del nivel de la malla.
-                    # Si el registro trae codigo, se confia SOLO en el (encontrarlo o no):
-                    # caer al nombre en ese caso reintroduciria el bug que el codigo
-                    # resuelve (ej. "Administracion de Base de Datos" calzando por nombre
-                    # contra la ya existente "Base de Datos"). El nombre como respaldo
-                    # queda solo para cuando el SGA no entrega codigo en absoluto.
-                    codigo = r.get("codigo")
-                    if codigo:
+                    # Si el registro trae codigo, se confia SOLO en el (encontrarlo o no)
+                    # para la busqueda en la base: caer al nombre en ese caso reintroduciria
+                    # el bug que el codigo resuelve (ej. "Administracion de Base de Datos"
+                    # calzando por nombre contra la ya existente "Base de Datos"). El nombre
+                    # (exacto, ya sin el sufijo de reintento) como respaldo queda solo para
+                    # cuando el SGA no entrega codigo en absoluto, o para el cache de este
+                    # mismo sync (ver arriba).
+                    if codigo and codigo in cache_por_codigo:
+                        materia_id = cache_por_codigo[codigo]
+                    elif nombre_norm in cache_por_nombre:
+                        materia_id = cache_por_nombre[nombre_norm]
+                    elif codigo:
                         materia_id = _buscar_materia_por_codigo(cursor, codigo, estudiante_id)
                     else:
                         materia_id = _buscar_materia_id(cursor, nombre_materia, estudiante_id)
+
                     if not materia_id:
                         cursor.execute(
                             "INSERT INTO materia (nombre, semestre, creditos, codigo) VALUES (?, ?, ?, ?)",
@@ -592,6 +590,32 @@ def sync(estudiante_id: int = 1, db_path: str = None,
                             (nivel_num, creditos, materia_id)
                         )
 
+                    if codigo:
+                        cache_por_codigo[codigo] = materia_id
+                    cache_por_nombre[nombre_norm] = materia_id
+                    resueltos.append((r, materia_id))
+
+                # Segunda pasada: si mas de un registro resolvio a la MISMA materia (el
+                # caso de "Base de Datos" / "Base de Datos (2da vez)") y el SGA dice que en
+                # realidad hubo una sola matricula real (intentos<=1 en todos), son el mismo
+                # dato repetido con una nota desactualizada bajo otro nombre: se deja solo
+                # el de periodo/fecha mas reciente. Si de verdad hay mas de un intento, se
+                # procesan todos (son matriculas reales, con sus propias filas).
+                agrupados_por_materia = {}
+                for r, materia_id in resueltos:
+                    agrupados_por_materia.setdefault(materia_id, []).append(r)
+
+                historial_sin_duplicados = []
+                for materia_id, registros in agrupados_por_materia.items():
+                    if len(registros) > 1 and all((reg.get("intentos") or 1) <= 1 for reg in registros):
+                        registros = sorted(registros, key=lambda reg: (reg.get("periodo") or "", reg.get("fecha") or ""))
+                        historial_sin_duplicados.append((registros[-1], materia_id))
+                    else:
+                        historial_sin_duplicados.extend((reg, materia_id) for reg in registros)
+
+                actualizados = 0
+                omitidos = 0
+                for r, materia_id in historial_sin_duplicados:
                     if r["aprobada"]:
                         estado = "aprobada"
                     elif r.get("pendiente") or r["nota"] is None:
