@@ -420,6 +420,98 @@ def _migracion_12_eliminar_materias_huerfanas_por_reintento_mal_enrutado(conn):
         _migracion_8_matricula_sin_duplicados(conn)
 
 
+def _migracion_13_eliminar_huerfanas_por_nota_sin_exigir_periodo_igual(conn):
+    """
+    La migracion 12 ya corrio en produccion y NO elimino la materia huerfana real
+    ("Base de Datos (2da vez)", nota 74.0, 2025-07-25): el usuario confirmo con un
+    registro academico fresco, posterior al deploy de la migracion 12, que seguia
+    apareciendo junto a "Administracion de Base de Datos" (tambien nota 74.0,
+    tambien 2025-07-25) - exactamente el mismo par que motivo la migracion 12.
+
+    La migracion 12 exigia que `periodo` coincidiera EXACTO (comparacion de
+    texto) ademas de la nota - si el periodo quedo guardado con un formato
+    distinto entre las dos filas (por ejemplo por venir de una version mas
+    vieja del parser, con otro formato de fecha), la condicion nunca se cumple
+    aunque la nota sea identica. Esta migracion repite la limpieza de la 12
+    pero con la señal de nota aislada (no exige que el periodo tambien
+    coincida): alcanza con que la misma nota_final del mismo estudiante ya
+    este registrada bajo OTRA materia (que no sea la canonica) para tratar la
+    materia con sufijo de reintento como huerfana y eliminarla, en vez de
+    fusionarla con la canonica (que seria un curso distinto, como ya se
+    establecio en la migracion 12).
+
+    Ademas imprime el detalle de cada caso (semestre y matricula de ambas
+    materias) para poder confirmar en los logs, con datos reales, que paso.
+    """
+    materias = conn.execute("SELECT id, nombre, semestre FROM materia").fetchall()
+    por_id = {m["id"]: m for m in materias}
+    eliminadas = 0
+    fusionadas = 0
+    for m in materias:
+        if m["id"] not in por_id:
+            continue
+        nombre = m["nombre"]
+        if not _PATRON_SUFIJO_REINTENTO.search(nombre or ""):
+            continue
+        base = _PATRON_SUFIJO_REINTENTO.sub("", nombre).strip()
+        base_norm = _normalizar_nombre(base)
+        canonica = next(
+            (otro for otro_id, otro in por_id.items()
+             if otro_id != m["id"] and _normalizar_nombre(otro["nombre"]) == base_norm),
+            None,
+        )
+        if canonica is None:
+            continue
+
+        matricula_dup = conn.execute(
+            "SELECT estudiante_id, periodo, nota_final FROM matricula WHERE materia_id = ?",
+            (m["id"],),
+        ).fetchall()
+        print(f"  Migracion 13: revisando {nombre!r} (semestre={m['semestre']}) vs "
+              f"canonica {canonica['nombre']!r} (semestre={canonica['semestre']}); "
+              f"matricula de la duplicada: "
+              f"{[(f['estudiante_id'], f['periodo'], f['nota_final']) for f in matricula_dup]}")
+
+        semestre_distinto = (m["semestre"] is not None and canonica["semestre"] is not None
+                             and m["semestre"] != canonica["semestre"])
+
+        nota_en_otra_materia = False
+        for fila in matricula_dup:
+            existe = conn.execute(
+                """
+                SELECT 1 FROM matricula
+                WHERE estudiante_id = ? AND nota_final IS ?
+                  AND materia_id != ? AND materia_id != ?
+                LIMIT 1
+                """,
+                (fila["estudiante_id"], fila["nota_final"], m["id"], canonica["id"]),
+            ).fetchone()
+            if existe:
+                nota_en_otra_materia = True
+                break
+
+        if semestre_distinto or nota_en_otra_materia:
+            print(f"  Migracion 13: {nombre!r} se trata como huerfana "
+                  f"(semestre_distinto={semestre_distinto}, nota_en_otra_materia={nota_en_otra_materia}) - se elimina.")
+            cur = conn.cursor()
+            cur.execute("DELETE FROM matricula WHERE materia_id = ?", (m["id"],))
+            cur.execute("DELETE FROM tarea WHERE materia_id = ?", (m["id"],))
+            cur.execute("DELETE FROM materia_docente WHERE materia_id = ?", (m["id"],))
+            cur.execute("DELETE FROM prerrequisito WHERE materia_id = ? OR materia_requisito_id = ?",
+                        (m["id"], m["id"]))
+            cur.execute("DELETE FROM materia WHERE id = ?", (m["id"],))
+            del por_id[m["id"]]
+            eliminadas += 1
+        else:
+            print(f"  Migracion 13: {nombre!r} se trata como reintento real - se fusiona con {canonica['nombre']!r}.")
+            _fusionar_materia_duplicada(conn, canonica["id"], m["id"])
+            del por_id[m["id"]]
+            fusionadas += 1
+    print(f"  Migracion 13: {eliminadas} materia(s) huerfana(s) eliminada(s), {fusionadas} fusionada(s).")
+    if eliminadas or fusionadas:
+        _migracion_8_matricula_sin_duplicados(conn)
+
+
 MIGRACIONES = [
     (1, "Esquema normalizado 3FN (sin finanzas ni carne)", _migracion_1_esquema_3fn),
     (2, "Espacio de estudio: tabla practica", _migracion_2_practica),
@@ -437,6 +529,8 @@ MIGRACIONES = [
      _migracion_11_materia_codigo),
     (12, "Eliminar materias huerfanas con sufijo de reintento mal enrutadas a otro curso",
      _migracion_12_eliminar_materias_huerfanas_por_reintento_mal_enrutado),
+    (13, "Reintenta la limpieza de la 12 sin exigir que el periodo tambien coincida",
+     _migracion_13_eliminar_huerfanas_por_nota_sin_exigir_periodo_igual),
 ]
 
 

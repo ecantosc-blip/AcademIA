@@ -10,7 +10,11 @@ el nombre con sufijo de "Base de Datos". La migracion 9 fusiona por nombre sin e
 que aqui mezclaria la huerfana con el curso EQUIVOCADO ("Base de Datos", nivel 4, en vez de
 "Administracion de Base de Datos", nivel 5) - se distingue por el semestre guardado.
 """
-from db.setup import get_connection, _migracion_12_eliminar_materias_huerfanas_por_reintento_mal_enrutado
+from db.setup import (
+    get_connection,
+    _migracion_12_eliminar_materias_huerfanas_por_reintento_mal_enrutado,
+    _migracion_13_eliminar_huerfanas_por_nota_sin_exigir_periodo_igual,
+)
 
 
 def _materia(c, nombre, semestre, creditos=4):
@@ -126,4 +130,61 @@ def test_semestre_desconocido_en_una_de_las_dos_se_fusiona(bd_vacia):
     filas = c.execute("select nota_final from matricula where materia_id = ?", (mid_actual,)).fetchall()
     assert len(filas) == 1
     assert filas[0]["nota_final"] == 65.0
+    c.close()
+
+
+def test_base_nueva_queda_en_version_13(bd_vacia):
+    c = get_connection()
+    assert 13 in {r["version"] for r in c.execute("select version from schema_version")}
+    c.close()
+
+
+def test_migracion_13_elimina_la_huerfana_aunque_el_periodo_no_coincida_exacto(bd_vacia):
+    """Caso real: la migracion 12 ya corrio en produccion y no elimino la huerfana porque el
+    `periodo` de las dos filas de matricula no coincidia como texto exacto (venian de
+    parsers/syncs de epocas distintas), aunque la nota_final si es identica. La migracion 13
+    repite la limpieza sin exigir que el periodo tambien coincida."""
+    c = get_connection()
+    c.execute("insert into estudiante (id, nombre) values (77, 'Prueba')")
+    mid_base = _materia(c, "Base de Datos", semestre=4)
+    mid_admin = _materia(c, "Administracion de Base de Datos", semestre=5)
+    mid_huerfana = _materia(c, "Base de Datos (2da vez)", semestre=4)
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2024-07-28', 'aprobada', 85.0)", (mid_base,))
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2025-07-25', 'aprobada', 74.0)", (mid_admin,))
+    # El periodo de la huerfana quedo en un formato distinto (no exacto), pero la nota es igual.
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2025-07-25 00:00:00', 'aprobada', 74.0)", (mid_huerfana,))
+    c.commit()
+
+    _migracion_13_eliminar_huerfanas_por_nota_sin_exigir_periodo_igual(c)
+    c.commit()
+
+    assert c.execute("select id from materia where id = ?", (mid_huerfana,)).fetchone() is None
+    filas_base = c.execute("select nota_final from matricula where materia_id = ?", (mid_base,)).fetchall()
+    assert [f["nota_final"] for f in filas_base] == [85.0]
+    filas_admin = c.execute("select nota_final from matricula where materia_id = ?", (mid_admin,)).fetchall()
+    assert [f["nota_final"] for f in filas_admin] == [74.0]
+    c.close()
+
+
+def test_migracion_13_sigue_fusionando_el_reintento_real(bd_vacia):
+    c = get_connection()
+    c.execute("insert into estudiante (id, nombre) values (77, 'Prueba')")
+    mid_actual = _materia(c, "Quimica Organica", semestre=3)
+    mid_vieja = _materia(c, "Quimica Organica (2da vez)", semestre=3)
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2024-01-30', 'aprobada', 60.0)", (mid_vieja,))
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2025-01-30', 'aprobada', 90.0)", (mid_actual,))
+    c.commit()
+
+    _migracion_13_eliminar_huerfanas_por_nota_sin_exigir_periodo_igual(c)
+    c.commit()
+
+    assert c.execute("select id from materia where id = ?", (mid_vieja,)).fetchone() is None
+    filas = c.execute("select nota_final from matricula where materia_id = ?", (mid_actual,)).fetchall()
+    assert len(filas) == 1
+    assert filas[0]["nota_final"] == 90.0
     c.close()
