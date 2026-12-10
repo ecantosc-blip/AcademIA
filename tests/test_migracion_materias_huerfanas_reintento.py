@@ -1,0 +1,129 @@
+"""
+Migracion 12: caso real de produccion confirmado con el log de sincronizacion (ver commit
+c5a1f89) - el historial del SGA ya NO trae ningun registro llamado "Base de Datos (2da vez)";
+solo trae "Base de Datos" (nivel 4, nota 85) y "Administracion de Base de Datos" (nivel 5,
+nota 74) por separado, cada una correcta. Pero la base ya tenia una materia huerfana
+"Base de Datos (2da vez)" (nivel 4, nota 74, mismo periodo que la nota real de
+"Administracion de Base de Datos") creada por una sincronizacion vieja, de antes del fix de
+materia.codigo: el registro de "Administracion de Base de Datos" se habia enrutado mal bajo
+el nombre con sufijo de "Base de Datos". La migracion 9 fusiona por nombre sin el sufijo, lo
+que aqui mezclaria la huerfana con el curso EQUIVOCADO ("Base de Datos", nivel 4, en vez de
+"Administracion de Base de Datos", nivel 5) - se distingue por el semestre guardado.
+"""
+from db.setup import get_connection, _migracion_12_eliminar_materias_huerfanas_por_reintento_mal_enrutado
+
+
+def _materia(c, nombre, semestre, creditos=4):
+    c.execute("insert into materia (nombre, semestre, creditos) values (?, ?, ?)", (nombre, semestre, creditos))
+    return c.execute("select id from materia where nombre = ?", (nombre,)).fetchone()["id"]
+
+
+def test_base_nueva_queda_en_version_12(bd_vacia):
+    c = get_connection()
+    assert 12 in {r["version"] for r in c.execute("select version from schema_version")}
+    c.close()
+
+
+def test_elimina_la_huerfana_de_otro_curso_con_distinto_semestre(bd_vacia):
+    """Caso real: "Base de Datos (2da vez)" (semestre 4) es en realidad basura huerfana del
+    registro de "Administracion de Base de Datos" (semestre 5) mal enrutado por un bug viejo.
+    Fusionarla con "Base de Datos" (semestre 4) mezclaria dos cursos distintos - debe
+    eliminarse en vez de fusionarse."""
+    c = get_connection()
+    c.execute("insert into estudiante (id, nombre) values (77, 'Prueba')")
+    mid_base = _materia(c, "Base de Datos", semestre=4)
+    mid_admin = _materia(c, "Administracion de Base de Datos", semestre=5)
+    # El nivel ("5TO NIVEL") se parsea de forma independiente a la resolucion de
+    # materia por nombre/codigo - la huerfana quedo con el semestre real del curso
+    # al que de verdad pertenecia (5), aunque el nombre con sufijo apunte, una vez
+    # sin el sufijo, al nombre de un curso de otro semestre (4).
+    mid_huerfana = _materia(c, "Base de Datos (2da vez)", semestre=5)
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2024-07-28', 'aprobada', 85.0)", (mid_base,))
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2025-07-25', 'aprobada', 74.0)", (mid_admin,))
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2025-07-25', 'aprobada', 74.0)", (mid_huerfana,))
+    c.commit()
+
+    _migracion_12_eliminar_materias_huerfanas_por_reintento_mal_enrutado(c)
+    c.commit()
+
+    assert c.execute("select id from materia where id = ?", (mid_huerfana,)).fetchone() is None
+    # Las otras dos materias (cursos reales, distintos) quedan intactas.
+    filas_base = c.execute("select nota_final from matricula where materia_id = ?", (mid_base,)).fetchall()
+    assert [f["nota_final"] for f in filas_base] == [85.0]
+    filas_admin = c.execute("select nota_final from matricula where materia_id = ?", (mid_admin,)).fetchall()
+    assert [f["nota_final"] for f in filas_admin] == [74.0]
+    c.close()
+
+
+def test_elimina_la_huerfana_por_coincidencia_de_periodo_y_nota_aunque_el_semestre_no_se_conozca(bd_vacia):
+    """Segunda senal (independiente del semestre): si la fila de matricula de la materia con
+    sufijo comparte exactamente (periodo, nota_final) con la fila de OTRA materia (no la
+    canonica), es evidencia directa de que es una copia de un registro que ya esta bien
+    ubicado en otro lado - se elimina aunque no se conozca el semestre de ninguna de las dos."""
+    c = get_connection()
+    c.execute("insert into estudiante (id, nombre) values (77, 'Prueba')")
+    mid_base = _materia(c, "Base de Datos", semestre=None)
+    mid_admin = _materia(c, "Administracion de Base de Datos", semestre=None)
+    mid_huerfana = _materia(c, "Base de Datos (2da vez)", semestre=None)
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2024-07-28', 'aprobada', 85.0)", (mid_base,))
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2025-07-25', 'aprobada', 74.0)", (mid_admin,))
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2025-07-25', 'aprobada', 74.0)", (mid_huerfana,))
+    c.commit()
+
+    _migracion_12_eliminar_materias_huerfanas_por_reintento_mal_enrutado(c)
+    c.commit()
+
+    assert c.execute("select id from materia where id = ?", (mid_huerfana,)).fetchone() is None
+    filas_base = c.execute("select nota_final from matricula where materia_id = ?", (mid_base,)).fetchall()
+    assert [f["nota_final"] for f in filas_base] == [85.0]
+    c.close()
+
+
+def test_mismo_semestre_si_se_fusiona(bd_vacia):
+    """Si el semestre coincide (o no se conoce), sigue siendo un reintento real del mismo
+    curso y debe fusionarse como antes (comportamiento de la migracion 9)."""
+    c = get_connection()
+    c.execute("insert into estudiante (id, nombre) values (77, 'Prueba')")
+    mid_actual = _materia(c, "Calculo II", semestre=3)
+    mid_vieja = _materia(c, "Calculo II (2da vez)", semestre=3)
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2024-01-30', 'aprobada', 60.0)", (mid_vieja,))
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2025-01-30', 'aprobada', 90.0)", (mid_actual,))
+    c.commit()
+
+    _migracion_12_eliminar_materias_huerfanas_por_reintento_mal_enrutado(c)
+    c.commit()
+
+    assert c.execute("select id from materia where id = ?", (mid_vieja,)).fetchone() is None
+    filas = c.execute("select nota_final from matricula where materia_id = ?", (mid_actual,)).fetchall()
+    assert len(filas) == 1
+    assert filas[0]["nota_final"] == 90.0
+    c.close()
+
+
+def test_semestre_desconocido_en_una_de_las_dos_se_fusiona(bd_vacia):
+    """Sin semestre en alguna de las dos, no hay evidencia de que sean cursos distintos: se
+    sigue fusionando (conservador) en vez de borrar datos por las dudas."""
+    c = get_connection()
+    c.execute("insert into estudiante (id, nombre) values (77, 'Prueba')")
+    mid_actual = _materia(c, "Fisica II", semestre=None)
+    mid_vieja = _materia(c, "Fisica II (2da vez)", semestre=3)
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2024-01-30', 'aprobada', 65.0)", (mid_vieja,))
+    c.commit()
+
+    _migracion_12_eliminar_materias_huerfanas_por_reintento_mal_enrutado(c)
+    c.commit()
+
+    assert c.execute("select id from materia where id = ?", (mid_vieja,)).fetchone() is None
+    filas = c.execute("select nota_final from matricula where materia_id = ?", (mid_actual,)).fetchall()
+    assert len(filas) == 1
+    assert filas[0]["nota_final"] == 65.0
+    c.close()
