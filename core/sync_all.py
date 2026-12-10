@@ -553,6 +553,7 @@ def sync(estudiante_id: int = 1, db_path: str = None,
                     creditos = int(r["creditos"]) if r.get("creditos") is not None else None
                     codigo = r.get("codigo")
                     nombre_norm = _normalizar(nombre_materia)
+                    tiene_sufijo_reintento = bool(_PATRON_SUFIJO_REINTENTO.search(r["materia"]))
 
                     # La materia puede no existir aun (si es de un semestre
                     # anterior que Moodle ya no tiene activo) - se crea si
@@ -564,7 +565,23 @@ def sync(estudiante_id: int = 1, db_path: str = None,
                     # (exacto, ya sin el sufijo de reintento) como respaldo queda solo para
                     # cuando el SGA no entrega codigo en absoluto, o para el cache de este
                     # mismo sync (ver arriba).
-                    if codigo and codigo in cache_por_codigo:
+                    #
+                    # Excepcion: si el nombre CRUDO trae un sufijo de reintento
+                    # ("(2da vez)", "(segunda vez)", etc.), es el propio SGA
+                    # diciendo "esto es la misma materia que <nombre sin sufijo>,
+                    # de un intento anterior/desactualizado" - una senal explicita
+                    # e inequivoca, muy distinta de la coincidencia silenciosa de
+                    # subcadena que el codigo resuelve. En ese caso se fuerza la
+                    # busqueda por el nombre ya sin sufijo, aunque el registro
+                    # traiga su propio codigo (que en producción resulto ser
+                    # distinto/no coincidente, por eso el bug seguia sin resolverse
+                    # pese al cache por codigo): confiar en el codigo aqui dejaba
+                    # "Base de Datos (2da vez)" como una materia aparte para siempre.
+                    if tiene_sufijo_reintento:
+                        materia_id = cache_por_nombre.get(nombre_norm) or _buscar_materia_id(
+                            cursor, nombre_materia, estudiante_id
+                        )
+                    elif codigo and codigo in cache_por_codigo:
                         materia_id = cache_por_codigo[codigo]
                     elif nombre_norm in cache_por_nombre:
                         materia_id = cache_por_nombre[nombre_norm]

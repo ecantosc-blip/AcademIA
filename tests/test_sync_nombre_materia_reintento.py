@@ -114,3 +114,33 @@ def test_colapsa_aunque_el_registro_sin_codigo_llegue_primero(bd_vacia):
     assert len(filas) == 1
     assert filas[0]["nota_final"] == 74.0
     c.close()
+
+
+def test_colapsa_aunque_el_registro_con_sufijo_traiga_su_propio_codigo_distinto(bd_vacia):
+    """Caso real detectado en produccion (tras el fix de codigo, commit 958f6c0): el SGA
+    entrega un codigo DISTINTO (no ausente) para el registro con sufijo de reintento -
+    por ejemplo porque el SGA etiqueta internamente el intento viejo con otro codigo
+    tecnico. Confiar ciegamente en el codigo en ese caso deja "Base de Datos (2da vez)"
+    como una materia aparte para siempre (el bug que seguia vivo pese a 958f6c0: paso en
+    los tests de codigo-ausente-en-uno, pero no en este de codigo-distinto-en-ambos). El
+    sufijo "(2da vez)" es una senal explicita del propio SGA de que es la misma materia,
+    y debe pesar mas que el codigo."""
+    from core.sync_all import sync
+    historial = [
+        {"materia": "Base de Datos", "codigo": "ISO04BD", "nota": 85.0, "asistencia": 88.0,
+         "aprobada": True, "pendiente": False, "creditos": 4, "periodo": "2024-07-28",
+         "fecha": "2024-07-28", "nivel": "4TO NIVEL", "intentos": 1},
+        {"materia": "Base de Datos (2da vez)", "codigo": "ISO04BD-R", "nota": 74.0,
+         "asistencia": 85.0, "aprobada": True, "pendiente": False, "creditos": 4,
+         "periodo": "2025-07-25", "fecha": "2025-07-25", "nivel": "4TO NIVEL", "intentos": 1},
+    ]
+    sga = SGAHistorialCambiante([historial])
+    sync(estudiante_id=77, moodle_client=MoodleVacio(), sga_client=sga, sga_alumno_id="1")
+
+    c = get_connection()
+    materias = c.execute("select id from materia where nombre like 'Base de Datos%'").fetchall()
+    assert len(materias) == 1, "el sufijo de reintento debe primar sobre un codigo distinto"
+    filas = c.execute("select nota_final from matricula where materia_id = ?", (materias[0]["id"],)).fetchall()
+    assert len(filas) == 1
+    assert filas[0]["nota_final"] == 74.0, "debe quedar la nota del periodo mas reciente (2025-07-25)"
+    c.close()
