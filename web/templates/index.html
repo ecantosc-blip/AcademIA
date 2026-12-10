@@ -655,7 +655,7 @@
             <h2 id="h-rend">Mi rendimiento académico</h2>
             <div class="kpis materias-metrics">
               <div class="kpi" style="cursor:default"><span class="et">Actividades completadas</span><span class="gran num" id="rend-entregadas">—</span><span class="det">Confirmadas por Moodle</span></div>
-              <div class="kpi" style="cursor:default"><span class="et">Promedio general</span><span class="gran num" id="rend-promedio">—</span><span class="det">Ponderado por créditos, igual que el SGA</span></div>
+              <div class="kpi" style="cursor:default"><span class="et">Promedio general</span><span class="gran num" id="rend-promedio">—</span><span class="det">Estimación local ponderada por créditos</span></div>
             </div>
             <h3 class="sub-t">Materias con menor porcentaje en Moodle</h3>
             <div id="rend-atencion"><p class="vacio">Cargando…</p></div>
@@ -1171,7 +1171,7 @@
     if(d.malla.total){
       const pct = Math.round(d.malla.aprobadas / d.malla.total * 100);
       mb.hidden = false; mb.replaceChildren(
-        el('p', {}, el('b', {class:'num', text: d.malla.aprobadas + ' de ' + d.malla.total}), ' materias de la malla aprobadas (' + pct + '%)'),
+        el('p', {}, el('b', {class:'num', text: d.malla.aprobadas + ' de ' + d.malla.total}), ' materias registradas aprobadas (' + pct + '%)'),
         el('div', {class:'riel', 'aria-hidden':'true'}, el('i')));
       mb.querySelector('i').style.width = pct + '%';
     } else { mb.hidden = true; }
@@ -1559,7 +1559,7 @@
     $('k-clase-d').textContent = pc ? pc.clase.materia + (pc.clase.aula ? ' · ' + pc.clase.aula : '') : 'No hay clases próximas en tu horario.';
     const p = d.inicio ? d.inicio.promedio_general : null;
     $('k-prom-n').textContent = p == null ? '—' : num(p);
-    $('k-prom-d').textContent = p == null ? 'Aún sin materias aprobadas' : 'Ponderado por créditos, igual que el SGA';
+    $('k-prom-d').textContent = p == null ? 'Aún sin materias aprobadas' : 'Estimación local ponderada por créditos';
     // Estado de los datos: ERP vencido, lectura fallida o todo al dia.
     const resto = vence == null ? null : vence - (Date.now() + desfase) / 1000;
     const fallo = d.bitacora.length && d.bitacora[0].estado !== 'exitosa';
