@@ -387,10 +387,15 @@ class SGAClient:
         pendiente por materia).
         """
         raw = self.get_malla()
-        asignaturas = raw.get("data", {}).get("eAsignaturasMalla", [])
+        data = raw.get("data") or {}
+        asignaturas = data.get("eAsignaturasMalla") or []
+        itinerario = (data.get("eInscripcion") or {}).get("itinerario")
 
         resultado = []
         for item in asignaturas:
+            ruta = item.get("itinerario")
+            if itinerario not in (None, 0, "0") and ruta not in (None, 0, "0") and str(ruta) != str(itinerario):
+                continue
             asignatura = item.get("asignatura", {}) or {}
             nivelmalla = item.get("nivelmalla", {}) or {}
 
@@ -406,7 +411,7 @@ class SGAClient:
             resultado.append({
                 "materia": asignatura.get("nombre"),
                 "codigo": asignatura.get("codigo"),
-                "creditos": asignatura.get("creditos"),
+                "creditos": item.get("creditos") if item.get("creditos") is not None else (item.get("recordacademico") or {}).get("creditos") or asignatura.get("creditos"),
                 "nivel": nivelmalla.get("nombre"),
                 "nivel_orden": nivelmalla.get("orden"),
                 "es_nivelacion": nivelmalla.get("nivelacion", False),
