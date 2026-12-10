@@ -512,6 +512,110 @@ def _migracion_13_eliminar_huerfanas_por_nota_sin_exigir_periodo_igual(conn):
         _migracion_8_matricula_sin_duplicados(conn)
 
 
+def _normalizar_nombre_laxo(texto: str) -> str:
+    """Igual que _normalizar_nombre, pero ademas colapsa cualquier corrida de
+    espacios (incluido un espacio duro/NBSP u otro espacio no-ascii, que
+    _normalizar_nombre no toca) a un solo espacio ascii. Un NBSP entre
+    palabras sobrevive sin cambios a encode('ascii','ignore') (no se "ignora":
+    unicodedata.normalize('NFKD', ...) no lo descompone en nada ascii, asi que
+    encode(..., 'ignore') lo elimina en vez de convertirlo en un espacio
+    normal) y deja dos palabras pegadas ("basededatos") en vez de separadas
+    ("base de datos") - lo que rompe silenciosamente la comparacion exacta
+    que usan las migraciones 9/12/13. Se usa aqui como respaldo cuando la
+    comparacion exacta (_normalizar_nombre) no encuentra canonica."""
+    if not texto:
+        return ""
+    plano = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode("ascii").lower()
+    return re.sub(r"\s+", " ", plano).strip()
+
+
+def _migracion_14_reintentar_con_nombre_laxo_y_diagnostico(conn):
+    """
+    Las migraciones 12 y 13 ya corrieron en produccion sin encontrar ninguna
+    materia con sufijo de reintento que tuviera canonica (0 eliminadas, 0
+    fusionadas en ambas, sin ninguna linea de diagnostico "revisando..." de
+    la migracion 13) - pese a que el usuario confirmo, con un registro
+    academico fresco posterior al deploy de la migracion 12, que "Base de
+    Datos (2da vez)" seguia ahi junto a "Base de Datos" (asi que la materia
+    canonica, con ese nombre exacto visible, de verdad existe en la base).
+
+    Hipotesis: `_normalizar_nombre` compara nombres NFKD+ascii+lower+strip,
+    pero no colapsa espacios internos. Si alguno de los dos nombres tiene un
+    espacio no-ascii entre palabras (ej. un NBSP, residuo de como el SGA o un
+    scraper anterior entrego el texto), ese caracter se ELIMINA (no se
+    convierte en espacio) al pasar por encode('ascii','ignore') - dejando
+    "basededatos" en vez de "base de datos", que nunca calza con el nombre
+    canonico normal. Esta migracion repite la limpieza de la 12/13 pero
+    usando `_normalizar_nombre_laxo` (que colapsa cualquier espacio, no-ascii
+    incluido, a uno solo) para encontrar la canonica, y ademas imprime el
+    repr() de los nombres involucrados para confirmar o descartar la
+    hipotesis con certeza en los logs.
+    """
+    materias = conn.execute("SELECT id, nombre, semestre FROM materia").fetchall()
+    por_id = {m["id"]: m for m in materias}
+    eliminadas = 0
+    fusionadas = 0
+    for m in materias:
+        if m["id"] not in por_id:
+            continue
+        nombre = m["nombre"]
+        if not _PATRON_SUFIJO_REINTENTO.search(nombre or ""):
+            continue
+        base = _PATRON_SUFIJO_REINTENTO.sub("", nombre).strip()
+        base_laxo = _normalizar_nombre_laxo(base)
+        candidatas = [
+            otro for otro_id, otro in por_id.items()
+            if otro_id != m["id"] and _normalizar_nombre_laxo(otro["nombre"]) == base_laxo
+        ]
+        print(f"  Migracion 14: materia con sufijo {nombre!r} (repr={nombre.encode('unicode_escape')!r}, "
+              f"semestre={m['semestre']}) -> base {base!r}; candidatas canonica: "
+              f"{[(c['id'], c['nombre'], c['nombre'].encode('unicode_escape'), c['semestre']) for c in candidatas]}")
+        if not candidatas:
+            continue
+        canonica = candidatas[0]
+
+        semestre_distinto = (m["semestre"] is not None and canonica["semestre"] is not None
+                             and m["semestre"] != canonica["semestre"])
+
+        matricula_dup = conn.execute(
+            "SELECT estudiante_id, nota_final FROM matricula WHERE materia_id = ?", (m["id"],)
+        ).fetchall()
+        nota_en_otra_materia = False
+        for fila in matricula_dup:
+            existe = conn.execute(
+                """
+                SELECT 1 FROM matricula
+                WHERE estudiante_id = ? AND nota_final IS ?
+                  AND materia_id != ? AND materia_id != ?
+                LIMIT 1
+                """,
+                (fila["estudiante_id"], fila["nota_final"], m["id"], canonica["id"]),
+            ).fetchone()
+            if existe:
+                nota_en_otra_materia = True
+                break
+
+        if semestre_distinto or nota_en_otra_materia:
+            print(f"  Migracion 14: {nombre!r} se elimina (huerfana de otro curso).")
+            cur = conn.cursor()
+            cur.execute("DELETE FROM matricula WHERE materia_id = ?", (m["id"],))
+            cur.execute("DELETE FROM tarea WHERE materia_id = ?", (m["id"],))
+            cur.execute("DELETE FROM materia_docente WHERE materia_id = ?", (m["id"],))
+            cur.execute("DELETE FROM prerrequisito WHERE materia_id = ? OR materia_requisito_id = ?",
+                        (m["id"], m["id"]))
+            cur.execute("DELETE FROM materia WHERE id = ?", (m["id"],))
+            del por_id[m["id"]]
+            eliminadas += 1
+        else:
+            print(f"  Migracion 14: {nombre!r} se fusiona con {canonica['nombre']!r} (reintento real).")
+            _fusionar_materia_duplicada(conn, canonica["id"], m["id"])
+            del por_id[m["id"]]
+            fusionadas += 1
+    print(f"  Migracion 14: {eliminadas} materia(s) huerfana(s) eliminada(s), {fusionadas} fusionada(s).")
+    if eliminadas or fusionadas:
+        _migracion_8_matricula_sin_duplicados(conn)
+
+
 MIGRACIONES = [
     (1, "Esquema normalizado 3FN (sin finanzas ni carne)", _migracion_1_esquema_3fn),
     (2, "Espacio de estudio: tabla practica", _migracion_2_practica),
@@ -531,6 +635,8 @@ MIGRACIONES = [
      _migracion_12_eliminar_materias_huerfanas_por_reintento_mal_enrutado),
     (13, "Reintenta la limpieza de la 12 sin exigir que el periodo tambien coincida",
      _migracion_13_eliminar_huerfanas_por_nota_sin_exigir_periodo_igual),
+    (14, "Reintenta con comparacion de nombre laxa (espacios no-ascii) y diagnostico de repr()",
+     _migracion_14_reintentar_con_nombre_laxo_y_diagnostico),
 ]
 
 

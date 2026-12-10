@@ -188,3 +188,40 @@ def test_migracion_13_sigue_fusionando_el_reintento_real(bd_vacia):
     assert len(filas) == 1
     assert filas[0]["nota_final"] == 90.0
     c.close()
+
+
+def test_migracion_14_encuentra_la_canonica_con_nbsp_entre_palabras(bd_vacia):
+    """Si el nombre de la materia huerfana (o de la canonica) tiene un espacio no-ascii
+    (NBSP) entre palabras, la comparacion exacta de _normalizar_nombre lo elimina en vez de
+    tratarlo como espacio, dejando "basededatos" en vez de "base de datos" - nunca calza
+    contra el nombre canonico normal. La migracion 14 debe encontrarla igual gracias a
+    _normalizar_nombre_laxo (colapsa cualquier espacio a uno solo)."""
+    from db.setup import _migracion_14_reintentar_con_nombre_laxo_y_diagnostico
+    c = get_connection()
+    c.execute("insert into estudiante (id, nombre) values (77, 'Prueba')")
+    # NBSP (\xa0) entre "Base" y "de" en el nombre con sufijo.
+    nombre_con_nbsp = "Base\xa0de Datos (2da vez)"
+    mid_base = _materia(c, "Base de Datos", semestre=4)
+    mid_admin = _materia(c, "Administracion de Base de Datos", semestre=5)
+    mid_huerfana = _materia(c, nombre_con_nbsp, semestre=5)
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2024-07-28', 'aprobada', 85.0)", (mid_base,))
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2025-07-25', 'aprobada', 74.0)", (mid_admin,))
+    c.execute("insert into matricula (estudiante_id, materia_id, periodo, estado, nota_final) "
+              "values (77, ?, '2025-07-25', 'aprobada', 74.0)", (mid_huerfana,))
+    c.commit()
+
+    _migracion_14_reintentar_con_nombre_laxo_y_diagnostico(c)
+    c.commit()
+
+    assert c.execute("select id from materia where id = ?", (mid_huerfana,)).fetchone() is None
+    filas_base = c.execute("select nota_final from matricula where materia_id = ?", (mid_base,)).fetchall()
+    assert [f["nota_final"] for f in filas_base] == [85.0]
+    c.close()
+
+
+def test_base_nueva_queda_en_version_14(bd_vacia):
+    c = get_connection()
+    assert 14 in {r["version"] for r in c.execute("select version from schema_version")}
+    c.close()
