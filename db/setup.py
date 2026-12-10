@@ -301,6 +301,31 @@ def _migracion_10_recolapsar_tras_fusion_por_reintento(conn):
     _migracion_8_matricula_sin_duplicados(conn)
 
 
+def _migracion_11_materia_codigo(conn):
+    """
+    Agrega `materia.codigo`: el codigo de la asignatura en el SGA (ej. "ISO04BD"),
+    cuando se conoce. Ver core/sync_all.py y sga/client.py.
+
+    Motivo (bug real detectado comparando contra la malla oficial del SGA): la
+    busqueda de materia por nombre (_buscar_materia_id) acepta coincidencia
+    parcial, y dos materias DISTINTAS pueden tener un nombre donde una contiene
+    a la otra como palabra completa - "Investigacion" esta contenida en
+    "Investigacion de Operaciones", y "Base de Datos" esta contenida en
+    "Administracion de Base de Datos". Esto hacia que, al sincronizar la malla
+    o el historial, el registro de la materia larga terminara mezclado con la
+    materia corta ya existente: se le pisaba el semestre/creditos, o incluso la
+    nota_final (ej. la nota de "Investigacion" aparecia reemplazada por la de
+    "Investigacion de Operaciones"), y la materia larga nunca llegaba a existir
+    como su propia fila - lo que la dejaba fuera del "Promedio general".
+
+    Esta migracion solo agrega la columna (no puede recuperar datos que ya se
+    sobrescribieron o que nunca se guardaron): hace falta sincronizar de nuevo
+    para que, con el codigo ya disponible, cada materia quede en su propia fila.
+    """
+    if not _columna_existe(conn, "materia", "codigo"):
+        conn.execute("ALTER TABLE materia ADD COLUMN codigo TEXT")
+
+
 MIGRACIONES = [
     (1, "Esquema normalizado 3FN (sin finanzas ni carne)", _migracion_1_esquema_3fn),
     (2, "Espacio de estudio: tabla practica", _migracion_2_practica),
@@ -314,6 +339,8 @@ MIGRACIONES = [
      _migracion_9_materias_duplicadas_por_reintento),
     (10, "Recolapsar matricula tras la fusion de la migracion 9 (quedaba con 2 notas sumadas)",
      _migracion_10_recolapsar_tras_fusion_por_reintento),
+    (11, "materia.codigo: identificar materias por el codigo del SGA, no solo por nombre",
+     _migracion_11_materia_codigo),
 ]
 
 

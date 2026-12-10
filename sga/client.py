@@ -474,6 +474,7 @@ class SGAClient:
 
             resultado.append({
                 "materia": asignatura.get("nombre"),
+                "codigo": asignatura.get("codigo"),
                 "nota": r.get("nota"),
                 "asistencia": r.get("asistencia"),
                 "aprobada": r.get("aprobada"),

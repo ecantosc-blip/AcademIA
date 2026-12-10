@@ -64,11 +64,46 @@ def _quitar_sufijo_reintento(nombre: str) -> str:
     return limpio or nombre
 
 
+def _buscar_materia_por_codigo(cursor, codigo: str, estudiante_id: int = None):
+    """
+    Busca el id de materia por su codigo del SGA (ej. "ISO04BD"), exacto. Se
+    prueba ANTES que _buscar_materia_id: el codigo identifica la materia sin
+    ambiguedad, mientras que el nombre puede confundir materias distintas
+    cuyo nombre contiene al de otra como palabra completa (ver el bug real
+    documentado en _buscar_materia_id: "Investigacion" dentro de
+    "Investigacion de Operaciones", "Base de Datos" dentro de "Administracion
+    de Base de Datos" - ambos casos mezclaban dos materias en una sola fila).
+
+    Misma salvedad de aislamiento entre estudiantes que _buscar_materia_id:
+    si se pasa estudiante_id, se restringe a las materias ya matriculadas por
+    ese estudiante.
+    """
+    if not codigo:
+        return None
+    if estudiante_id is not None:
+        cursor.execute("""
+            SELECT DISTINCT m.id FROM materia m
+            JOIN matricula mat ON mat.materia_id = m.id
+            WHERE mat.estudiante_id = ? AND m.codigo = ?
+        """, (estudiante_id, codigo))
+    else:
+        cursor.execute("SELECT id FROM materia WHERE codigo = ?", (codigo,))
+    fila = cursor.fetchone()
+    return fila["id"] if fila else None
+
+
 def _buscar_materia_id(cursor, nombre_buscado: str, estudiante_id: int = None):
     """
     Busca el id de materia que mejor coincide con nombre_buscado, ignorando
     acentos/mayusculas y aceptando coincidencia parcial en cualquier
     direccion.
+
+    LIMITE CONOCIDO: esta coincidencia parcial puede mezclar dos materias
+    DISTINTAS si el nombre de una esta contenido en el de la otra como
+    palabra completa (ej. "Investigacion" dentro de "Investigacion de
+    Operaciones"). Por eso, donde el SGA entrega un codigo de asignatura,
+    hay que preferir _buscar_materia_por_codigo en vez de esta funcion - ver
+    el llamador en el historial y la malla.
 
     IMPORTANTE (correccion de un bug real de aislamiento entre usuarios):
     si se pasa estudiante_id, la busqueda se restringe SOLO a las materias
@@ -501,11 +536,13 @@ def sync(estudiante_id: int = 1, db_path: str = None,
                 # realidad hubo una sola matricula real (intentos<=1 en ambos), son el mismo
                 # dato repetido con una nota desactualizada: se deja solo el de periodo/fecha
                 # mas reciente. Si de verdad hay mas de un intento, se procesan los dos.
+                # Se agrupa por codigo del SGA cuando se tiene (identifica la materia sin
+                # ambiguedad); si no hay codigo, se usa el nombre normalizado como respaldo.
                 agrupados_por_nombre = {}
                 for r in historial:
                     if not r["materia"]:
                         continue
-                    clave = _normalizar(_quitar_sufijo_reintento(r["materia"]))
+                    clave = r.get("codigo") or _normalizar(_quitar_sufijo_reintento(r["materia"]))
                     agrupados_por_nombre.setdefault(clave, []).append(r)
 
                 historial_sin_duplicados_de_nombre = []
@@ -528,14 +565,28 @@ def sync(estudiante_id: int = 1, db_path: str = None,
                     # La materia puede no existir aun (si es de un semestre
                     # anterior que Moodle ya no tiene activo) - se crea si
                     # hace falta. El semestre sale del nivel de la malla.
-                    materia_id = _buscar_materia_id(cursor, nombre_materia, estudiante_id)
+                    # Si el registro trae codigo, se confia SOLO en el (encontrarlo o no):
+                    # caer al nombre en ese caso reintroduciria el bug que el codigo
+                    # resuelve (ej. "Administracion de Base de Datos" calzando por nombre
+                    # contra la ya existente "Base de Datos"). El nombre como respaldo
+                    # queda solo para cuando el SGA no entrega codigo en absoluto.
+                    codigo = r.get("codigo")
+                    if codigo:
+                        materia_id = _buscar_materia_por_codigo(cursor, codigo, estudiante_id)
+                    else:
+                        materia_id = _buscar_materia_id(cursor, nombre_materia, estudiante_id)
                     if not materia_id:
                         cursor.execute(
-                            "INSERT INTO materia (nombre, semestre, creditos) VALUES (?, ?, ?)",
-                            (nombre_materia, nivel_num, creditos)
+                            "INSERT INTO materia (nombre, semestre, creditos, codigo) VALUES (?, ?, ?, ?)",
+                            (nombre_materia, nivel_num, creditos, codigo)
                         )
                         materia_id = cursor.lastrowid
                     else:
+                        if codigo:
+                            cursor.execute(
+                                "UPDATE materia SET codigo = COALESCE(codigo, ?) WHERE id = ?",
+                                (codigo, materia_id)
+                            )
                         cursor.execute(
                             "UPDATE materia SET semestre = COALESCE(semestre, ?), creditos = COALESCE(creditos, ?) WHERE id = ?",
                             (nivel_num, creditos, materia_id)
@@ -628,14 +679,34 @@ def sync(estudiante_id: int = 1, db_path: str = None,
                 # pertenecia a otra cuenta (ej. de una carrera distinta),
                 # apareciendo incorrectamente como "pendiente" para un
                 # estudiante que nunca la tuvo en su malla real.
-                materia_id = _buscar_materia_id(cursor, m["materia"], estudiante_id)
+                #
+                # IMPORTANTE (bug real de nombres que se confunden entre si): si la malla
+                # trae codigo (ISO04BD, FCI05IO...), se confia SOLO en el (encontrarlo o
+                # no) para identificar la materia. Caer al nombre cuando hay codigo pero
+                # no se encontro reintroduciria el bug que el codigo resuelve: sin esto,
+                # "Investigacion de Operaciones" calzaba por coincidencia parcial de
+                # nombre con la ya existente "Investigacion" (de otro semestre) y le
+                # pisaba su semestre/creditos, sin llegar a tener su propia fila; lo
+                # mismo con "Administracion de Base de Datos" contra "Base de Datos".
+                # Confirmado comparando contra la malla oficial del SGA. El nombre como
+                # respaldo queda solo para cuando el SGA no entrega codigo en absoluto.
+                codigo = m.get("codigo")
+                if codigo:
+                    materia_id = _buscar_materia_por_codigo(cursor, codigo, estudiante_id)
+                else:
+                    materia_id = _buscar_materia_id(cursor, m["materia"], estudiante_id)
                 if not materia_id:
                     cursor.execute(
-                        "INSERT INTO materia (nombre, semestre, creditos) VALUES (?, ?, ?)",
-                        (m["materia"], m["nivel_orden"], m["creditos"])
+                        "INSERT INTO materia (nombre, semestre, creditos, codigo) VALUES (?, ?, ?, ?)",
+                        (m["materia"], m["nivel_orden"], m["creditos"], codigo)
                     )
                     materia_id = cursor.lastrowid
                 else:
+                    if codigo:
+                        cursor.execute(
+                            "UPDATE materia SET codigo = COALESCE(codigo, ?) WHERE id = ?",
+                            (codigo, materia_id)
+                        )
                     cursor.execute(
                         "UPDATE materia SET semestre = ?, creditos = ? WHERE id = ?",
                         (m["nivel_orden"], m["creditos"], materia_id)

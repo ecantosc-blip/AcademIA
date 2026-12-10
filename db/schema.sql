@@ -33,7 +33,13 @@ CREATE TABLE IF NOT EXISTS materia (
     nombre TEXT NOT NULL,
     moodle_course_id INTEGER UNIQUE,
     semestre INTEGER,
-    creditos INTEGER
+    creditos INTEGER,
+    -- Codigo de la asignatura en el SGA (ej. "ISO04BD"), cuando se conoce. Es la
+    -- clave confiable para identificar una materia: dos materias distintas pueden
+    -- tener un nombre parecido ("Base de Datos" / "Administracion de Base de Datos",
+    -- "Investigacion" / "Investigacion de Operaciones"), y la busqueda por nombre
+    -- (ver core/sync_all.py: _buscar_materia_id) las puede confundir. El codigo no.
+    codigo TEXT
 );
 
 -- N:M entre materia y docente (una materia puede tener varios docentes)
