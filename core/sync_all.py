@@ -550,7 +550,7 @@ def sync(estudiante_id: int = 1, db_path: str = None,
                         continue
                     nombre_materia = _quitar_sufijo_reintento(r["materia"])
                     nivel_num = nivel_a_numero(r.get("nivel"))
-                    creditos = int(r["creditos"]) if r.get("creditos") is not None else None
+                    creditos = float(r["creditos"]) if r.get("creditos") is not None else None
                     codigo = r.get("codigo")
                     nombre_norm = _normalizar(nombre_materia)
                     tiene_sufijo_reintento = bool(_PATRON_SUFIJO_REINTENTO.search(r["materia"]))
