@@ -527,6 +527,20 @@ def sync(estudiante_id: int = 1, db_path: str = None,
                 if historial:
                     niveles = sorted({r["nivel"] for r in historial if r.get("nivel")})
                     print(f"[SGA-registro] Niveles que trae el historial: {niveles[:15]}")
+                    # Diagnostico temporal: el duplicado "Base de Datos" / "Base de Datos
+                    # (2da vez)" sigue sin colapsar en produccion pese al fix de prioridad
+                    # de sufijo - esto imprime los registros crudos relacionados (nombre,
+                    # codigo, periodo, nota, intentos) para confirmar con datos reales por
+                    # que no colapsan, en vez de seguir probando hipotesis a ciegas.
+                    for r in historial:
+                        nombre_r = (r.get("materia") or "")
+                        if "datos" in _normalizar(nombre_r):
+                            print(
+                                f"[DEBUG-basedatos] materia={nombre_r!r} codigo={r.get('codigo')!r} "
+                                f"periodo={r.get('periodo')!r} fecha={r.get('fecha')!r} "
+                                f"nota={r.get('nota')!r} intentos={r.get('intentos')!r} "
+                                f"nivel={r.get('nivel')!r}"
+                            )
 
                 # Primera pasada: resuelve (o crea) la materia de CADA registro. Se hace
                 # antes de agrupar para deduplicar por materia_id real, no por nombre o
